@@ -240,6 +240,8 @@ class App(tk.Tk):
         
         # 1. Estilo Océano
         ax.set_facecolor('#a6cee3') # Azul mar suave
+
+        # 1.1 Fondo de California (sin imagen)
         
         # 2. Dibujar California (Tierra Sólida)
         # Usamos scatter denso para simular el mapa
@@ -284,11 +286,21 @@ class App(tk.Tk):
         parent.columnconfigure(0, weight=1)
         parent.columnconfigure(1, weight=1)
         parent.rowconfigure(0, weight=0)
-        parent.rowconfigure(1, weight=1)
+        parent.rowconfigure(1, weight=0)
         parent.rowconfigure(2, weight=1)
+        parent.rowconfigure(3, weight=1)
+        parent.rowconfigure(4, weight=1)
+        parent.rowconfigure(5, weight=1)
 
-        summary = ttk.LabelFrame(parent, text="Resumen del Modelo", padding=10)
-        summary.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=10, pady=10)
+        style = ttk.Style()
+        style.configure("Results.TLabelframe.Label", font=("Helvetica", 20, "bold"))
+
+        ttk.Label(parent, text="Panel de Resultados", font=("Helvetica", 22, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 2)
+        )
+        ttk.Label(parent, text="Métricas y diagnóstico del modelo", foreground="#666", font=("Helvetica", 20)).grid(
+            row=1, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 8)
+        )
 
         r2 = self.logic.r2 if self.logic.r2 is not None else 0
         rmse = self.logic.rmse if self.logic.rmse is not None else 0
@@ -298,55 +310,81 @@ class App(tk.Tk):
         cat_count = len(self.logic.cat_attribs or [])
         missing_total = int(self.logic.missing_counts.sum()) if self.logic.missing_counts is not None else 0
 
-        ttk.Label(summary, text=f"R² (Regresión): {r2:.3f}").grid(row=0, column=0, sticky="w", padx=5)
-        ttk.Label(summary, text=f"RMSE: {rmse:,.2f}").grid(row=0, column=1, sticky="w", padx=5)
-        ttk.Label(summary, text=f"KNN Accuracy (zona): {knn_acc:.2%}").grid(row=1, column=0, sticky="w", padx=5)
-        ttk.Label(summary, text=f"Faltantes totales (antes de imputar): {missing_total}").grid(row=1, column=1, sticky="w", padx=5)
-        ttk.Label(summary, text=f"División: Train {split['train']} | Test {split['test']} | Held-out {split['held_out']}").grid(row=2, column=0, columnspan=2, sticky="w", padx=5)
-        ttk.Label(summary, text=f"Features numéricas: {num_count} | categóricas: {cat_count}").grid(row=3, column=0, columnspan=2, sticky="w", padx=5)
+        cards = tk.Frame(parent)
+        cards.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 6))
+        for i in range(4):
+            cards.columnconfigure(i, weight=1)
+
+        def kpi_card(col, title, value, color):
+            card = tk.Frame(cards, bg=color, padx=12, pady=10)
+            card.grid(row=0, column=col, sticky="nsew", padx=6, pady=6)
+            tk.Label(card, text=title, bg=color, fg="white", font=("Helvetica", 20, "bold")).pack(anchor="w")
+            tk.Label(card, text=value, bg=color, fg="white", font=("Helvetica", 22, "bold")).pack(anchor="w")
+
+        kpi_card(0, "R² (Regresión)", f"{r2:.3f}", "#4caf50")
+        kpi_card(1, "RMSE", f"{rmse:,.2f}", "#5c6bc0")
+        kpi_card(2, "KNN Accuracy", f"{knn_acc:.2%}", "#26a69a")
+        kpi_card(3, "Faltantes", f"{missing_total}", "#ff7043")
+
+        summary = ttk.LabelFrame(parent, text="Datos de entrenamiento", padding=10, style="Results.TLabelframe")
+        summary.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 6))
+        summary.columnconfigure(0, weight=1)
+        summary.columnconfigure(1, weight=1)
+
+        ttk.Label(summary, text=f"División: Train {split['train']} | Test {split['test']} | Held-out {split['held_out']}", font=("Helvetica", 20)).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=5, pady=2
+        )
+        ttk.Label(summary, text=f"Features numéricas: {num_count} | categóricas: {cat_count}", font=("Helvetica", 20)).grid(
+            row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2
+        )
 
         # Gráfico 1: división de datos
-        frame_split = ttk.LabelFrame(parent, text="División de datos", padding=5)
-        frame_split.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+        frame_split = ttk.LabelFrame(parent, text="División de datos", padding=5, style="Results.TLabelframe")
+        frame_split.grid(row=4, column=0, sticky="nsew", padx=10, pady=10)
         sizes = [split["train"], split["test"], split["held_out"]]
         labels = ["Train", "Test", "Held-out"]
-        fig1, ax1 = plt.subplots(figsize=(4, 3), dpi=100)
+        fig1, ax1 = plt.subplots(figsize=(4.2, 3.2), dpi=100)
         ax1.pie(sizes, labels=labels, autopct="%1.1f%%", colors=["#66c2a5", "#fc8d62", "#8da0cb"])
-        ax1.set_title("Distribución de la data")
+        ax1.set_title("Distribución de la data", fontsize=20)
+        for txt in ax1.texts:
+            txt.set_fontsize(20)
         fig1.tight_layout()
         self._add_chart(frame_split, fig1)
 
         # Gráfico 2: faltantes (imputación)
-        frame_missing = ttk.LabelFrame(parent, text="Valores faltantes (antes de imputar)", padding=5)
-        frame_missing.grid(row=1, column=1, sticky="nsew", padx=10, pady=10)
-        fig2, ax2 = plt.subplots(figsize=(4, 3), dpi=100)
+        frame_missing = ttk.LabelFrame(parent, text="Valores faltantes (antes de imputar)", padding=5, style="Results.TLabelframe")
+        frame_missing.grid(row=4, column=1, sticky="nsew", padx=10, pady=10)
+        fig2, ax2 = plt.subplots(figsize=(4.2, 3.2), dpi=100)
         if self.logic.missing_counts is not None and self.logic.missing_counts.max() > 0:
             top_missing = self.logic.missing_counts[self.logic.missing_counts > 0].head(8)
             ax2.barh(top_missing.index[::-1], top_missing.values[::-1], color="#ffd92f")
-            ax2.set_title("Top faltantes por variable")
+            ax2.set_title("Top faltantes por variable", fontsize=20)
+            ax2.tick_params(axis='both', labelsize=20)
         else:
-            ax2.text(0.5, 0.5, "Sin valores faltantes", ha="center", va="center")
+            ax2.text(0.5, 0.5, "Sin valores faltantes", ha="center", va="center", fontsize=20)
             ax2.set_axis_off()
         fig2.tight_layout()
         self._add_chart(frame_missing, fig2)
 
         # Gráfico 3: features por tipo (transformer)
-        frame_features = ttk.LabelFrame(parent, text="Transformer: tipos de variables", padding=5)
-        frame_features.grid(row=2, column=0, sticky="nsew", padx=10, pady=10)
-        fig3, ax3 = plt.subplots(figsize=(4, 3), dpi=100)
+        frame_features = ttk.LabelFrame(parent, text="Transformer: tipos de variables", padding=5, style="Results.TLabelframe")
+        frame_features.grid(row=5, column=0, sticky="nsew", padx=10, pady=10)
+        fig3, ax3 = plt.subplots(figsize=(4.2, 3.2), dpi=100)
         ax3.bar(["Numéricas", "Categóricas"], [num_count, cat_count], color=["#a6cee3", "#fb9a99"])
-        ax3.set_title("Variables por tipo")
+        ax3.set_title("Variables por tipo", fontsize=20)
+        ax3.tick_params(axis='both', labelsize=20)
         fig3.tight_layout()
         self._add_chart(frame_features, fig3)
 
         # Gráfico 4: precisión KNN (clasificación de zona)
-        frame_knn = ttk.LabelFrame(parent, text="KNN: precisión de zona", padding=5)
-        frame_knn.grid(row=2, column=1, sticky="nsew", padx=10, pady=10)
-        fig4, ax4 = plt.subplots(figsize=(4, 3), dpi=100)
+        frame_knn = ttk.LabelFrame(parent, text="KNN: precisión de zona", padding=5, style="Results.TLabelframe")
+        frame_knn.grid(row=5, column=1, sticky="nsew", padx=10, pady=10)
+        fig4, ax4 = plt.subplots(figsize=(4.2, 3.2), dpi=100)
         ax4.bar(["Accuracy"], [knn_acc * 100], color="#8da0cb")
         ax4.set_ylim(0, 100)
-        ax4.set_ylabel("%")
-        ax4.set_title("Exactitud del KNN")
+        ax4.set_ylabel("%", fontsize=20)
+        ax4.set_title("Exactitud del KNN", fontsize=20)
+        ax4.tick_params(axis='both', labelsize=20)
         fig4.tight_layout()
         self._add_chart(frame_knn, fig4)
 
