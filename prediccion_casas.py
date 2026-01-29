@@ -12,7 +12,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.neural_network import MLPRegressor
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.inspection import permutation_importance
-from sklearn.metrics import r2_score, mean_squared_error
+from sklearn.metrics import r2_score, mean_squared_error, accuracy_score
 
 # --- 1. LÓGICA (BACKEND) ---
 class HousingModel:
@@ -24,22 +24,41 @@ class HousingModel:
         self.y_test = None
         self.feature_names = None
         self.df_original = None
+        self.r2 = None
+        self.rmse = None
+        self.knn_accuracy = None
+        self.split_sizes = None
+        self.missing_counts = None
+        self.num_attribs = None
+        self.cat_attribs = None
 
     def train(self):
         try:
             print("Cargando datos...")
             self.df_original = pd.read_csv('housing.csv')
+
+            # Conteo de faltantes (antes de imputación)
+            self.missing_counts = self.df_original.isna().sum().sort_values(ascending=False)
             
             # --- Entrenar Clasificador Geográfico (Para detectar zona automáticamente) ---
             self.ocean_model = KNeighborsClassifier(n_neighbors=3)
-            self.ocean_model.fit(
-                self.df_original[['latitude', 'longitude']], 
-                self.df_original['ocean_proximity']
+            X_geo = self.df_original[['latitude', 'longitude']]
+            y_geo = self.df_original['ocean_proximity']
+            X_geo_train, X_geo_test, y_geo_train, y_geo_test = train_test_split(
+                X_geo, y_geo, test_size=0.2, random_state=42, stratify=y_geo
             )
+            self.ocean_model.fit(X_geo_train, y_geo_train)
+            self.knn_accuracy = accuracy_score(y_geo_test, self.ocean_model.predict(X_geo_test))
 
             # --- Preparar Datos de Precios ---
             data_work, _ = train_test_split(self.df_original, test_size=0.10, random_state=42)
             X_train_full, X_test_full = train_test_split(data_work, test_size=2/9, random_state=42)
+
+            self.split_sizes = {
+                "train": len(X_train_full),
+                "test": len(X_test_full),
+                "held_out": len(self.df_original) - len(data_work)
+            }
             
             X_train = X_train_full.drop("median_house_value", axis=1)
             y_train = X_train_full["median_house_value"]
@@ -49,6 +68,8 @@ class HousingModel:
             # Pipeline
             num_attribs = list(X_train.select_dtypes(include=[np.number]).columns)
             cat_attribs = ["ocean_proximity"]
+            self.num_attribs = num_attribs
+            self.cat_attribs = cat_attribs
 
             num_pipeline = Pipeline([
                 ('imputer', SimpleImputer(strategy="median")),
@@ -77,17 +98,18 @@ class HousingModel:
             # Métricas rápidas
             X_test_prepared = self.pipeline.transform(self.X_test)
             preds = self.model.predict(X_test_prepared)
-            r2 = r2_score(self.y_test, preds)
-            rmse = np.sqrt(mean_squared_error(self.y_test, preds))
+            self.r2 = r2_score(self.y_test, preds)
+            self.rmse = np.sqrt(mean_squared_error(self.y_test, preds))
             
-            return r2, rmse
+            return self.r2, self.rmse
 
         except Exception as e:
             messagebox.showerror("Error", str(e))
             return 0, 0
 
     def predict_ocean(self, lat, lon):
-        return self.ocean_model.predict([[lat, lon]])[0]
+        df = pd.DataFrame([[lat, lon]], columns=["latitude", "longitude"])
+        return self.ocean_model.predict(df)[0]
 
     def predict_price(self, input_data):
         input_df = pd.DataFrame([input_data])
@@ -109,21 +131,31 @@ class App(tk.Tk):
         
         # Iniciar entrenamiento
         r2, rmse = self.logic.train()
+
+        # --- Tabs ---
+        notebook = ttk.Notebook(self)
+        notebook.pack(fill=tk.BOTH, expand=True)
+
+        tab_main = ttk.Frame(notebook)
+        tab_results = ttk.Frame(notebook)
+        notebook.add(tab_main, text="Predicción")
+        notebook.add(tab_results, text="Resultados")
         
         # --- Layout Principal ---
         
         # CORRECCIÓN AQUÍ: Definimos el ancho en el Frame, no en el pack()
-        left_panel = ttk.Frame(self, padding=15, width=450)
+        left_panel = ttk.Frame(tab_main, padding=15, width=450)
         # pack_propagate(False) fuerza a que el panel respete el ancho de 450px
         left_panel.pack_propagate(False) 
         left_panel.pack(side=tk.LEFT, fill=tk.BOTH, expand=False)
         
-        right_panel = ttk.Frame(self, padding=5)
+        right_panel = ttk.Frame(tab_main, padding=5)
         right_panel.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
 
         # === CONTENIDO IZQUIERDO ===
         ttk.Label(left_panel, text="Panel de Control", font=("Helvetica", 16, "bold")).pack(pady=(0, 5))
-        ttk.Label(left_panel, text=f"Precisión Modelo: {r2:.1%}", foreground="green").pack()
+        ttk.Label(left_panel, text=f"R² modelo: {r2:.3f}", foreground="green").pack()
+        ttk.Label(left_panel, text=f"RMSE: {rmse:,.2f}", foreground="#555").pack()
 
         # 1. Inputs Numéricos
         input_frame = ttk.LabelFrame(left_panel, text="Datos de la Propiedad", padding=10)
@@ -178,6 +210,9 @@ class App(tk.Tk):
 
         # === CONTENIDO DERECHO (MAPA) ===
         self.setup_map(right_panel)
+
+        # === RESULTADOS ===
+        self.setup_results_page(tab_results)
 
     def setup_importance_chart(self, parent):
         # Calculamos importancia una vez
@@ -239,6 +274,81 @@ class App(tk.Tk):
         self.ax = ax
         self.canvas = canvas
         self.marker = None
+
+    def _add_chart(self, parent, fig):
+        canvas = FigureCanvasTkAgg(fig, master=parent)
+        canvas.draw()
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+    def setup_results_page(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=1)
+        parent.rowconfigure(0, weight=0)
+        parent.rowconfigure(1, weight=1)
+        parent.rowconfigure(2, weight=1)
+
+        summary = ttk.LabelFrame(parent, text="Resumen del Modelo", padding=10)
+        summary.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=10, pady=10)
+
+        r2 = self.logic.r2 if self.logic.r2 is not None else 0
+        rmse = self.logic.rmse if self.logic.rmse is not None else 0
+        knn_acc = self.logic.knn_accuracy if self.logic.knn_accuracy is not None else 0
+        split = self.logic.split_sizes or {"train": 0, "test": 0, "held_out": 0}
+        num_count = len(self.logic.num_attribs or [])
+        cat_count = len(self.logic.cat_attribs or [])
+        missing_total = int(self.logic.missing_counts.sum()) if self.logic.missing_counts is not None else 0
+
+        ttk.Label(summary, text=f"R² (Regresión): {r2:.3f}").grid(row=0, column=0, sticky="w", padx=5)
+        ttk.Label(summary, text=f"RMSE: {rmse:,.2f}").grid(row=0, column=1, sticky="w", padx=5)
+        ttk.Label(summary, text=f"KNN Accuracy (zona): {knn_acc:.2%}").grid(row=1, column=0, sticky="w", padx=5)
+        ttk.Label(summary, text=f"Faltantes totales (antes de imputar): {missing_total}").grid(row=1, column=1, sticky="w", padx=5)
+        ttk.Label(summary, text=f"División: Train {split['train']} | Test {split['test']} | Held-out {split['held_out']}").grid(row=2, column=0, columnspan=2, sticky="w", padx=5)
+        ttk.Label(summary, text=f"Features numéricas: {num_count} | categóricas: {cat_count}").grid(row=3, column=0, columnspan=2, sticky="w", padx=5)
+
+        # Gráfico 1: división de datos
+        frame_split = ttk.LabelFrame(parent, text="División de datos", padding=5)
+        frame_split.grid(row=1, column=0, sticky="nsew", padx=10, pady=10)
+        sizes = [split["train"], split["test"], split["held_out"]]
+        labels = ["Train", "Test", "Held-out"]
+        fig1, ax1 = plt.subplots(figsize=(4, 3), dpi=100)
+        ax1.pie(sizes, labels=labels, autopct="%1.1f%%", colors=["#66c2a5", "#fc8d62", "#8da0cb"])
+        ax1.set_title("Distribución de la data")
+        fig1.tight_layout()
+        self._add_chart(frame_split, fig1)
+
+        # Gráfico 2: faltantes (imputación)
+        frame_missing = ttk.LabelFrame(parent, text="Valores faltantes (antes de imputar)", padding=5)
+        frame_missing.grid(row=1, column=1, sticky="nsew", padx=10, pady=10)
+        fig2, ax2 = plt.subplots(figsize=(4, 3), dpi=100)
+        if self.logic.missing_counts is not None and self.logic.missing_counts.max() > 0:
+            top_missing = self.logic.missing_counts[self.logic.missing_counts > 0].head(8)
+            ax2.barh(top_missing.index[::-1], top_missing.values[::-1], color="#ffd92f")
+            ax2.set_title("Top faltantes por variable")
+        else:
+            ax2.text(0.5, 0.5, "Sin valores faltantes", ha="center", va="center")
+            ax2.set_axis_off()
+        fig2.tight_layout()
+        self._add_chart(frame_missing, fig2)
+
+        # Gráfico 3: features por tipo (transformer)
+        frame_features = ttk.LabelFrame(parent, text="Transformer: tipos de variables", padding=5)
+        frame_features.grid(row=2, column=0, sticky="nsew", padx=10, pady=10)
+        fig3, ax3 = plt.subplots(figsize=(4, 3), dpi=100)
+        ax3.bar(["Numéricas", "Categóricas"], [num_count, cat_count], color=["#a6cee3", "#fb9a99"])
+        ax3.set_title("Variables por tipo")
+        fig3.tight_layout()
+        self._add_chart(frame_features, fig3)
+
+        # Gráfico 4: precisión KNN (clasificación de zona)
+        frame_knn = ttk.LabelFrame(parent, text="KNN: precisión de zona", padding=5)
+        frame_knn.grid(row=2, column=1, sticky="nsew", padx=10, pady=10)
+        fig4, ax4 = plt.subplots(figsize=(4, 3), dpi=100)
+        ax4.bar(["Accuracy"], [knn_acc * 100], color="#8da0cb")
+        ax4.set_ylim(0, 100)
+        ax4.set_ylabel("%")
+        ax4.set_title("Exactitud del KNN")
+        fig4.tight_layout()
+        self._add_chart(frame_knn, fig4)
 
     def on_map_click(self, event):
         if event.inaxes:
